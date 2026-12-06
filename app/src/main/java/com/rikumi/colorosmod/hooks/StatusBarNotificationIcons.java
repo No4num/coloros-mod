@@ -6,7 +6,6 @@ import static com.rikumi.colorosmod.XposedInit.readInt;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Canvas;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Handler;
@@ -135,27 +134,50 @@ public final class StatusBarNotificationIcons {
      * 下拉控制中心顶部那排图标属于 NotificationShade 窗口，不能跟着放大或换图标。
      * 判定不出来时按"不是状态栏"处理，宁可不动，也不要误伤控制中心。
      */
+    private static final Map<View, Integer> WINDOW_TYPES =
+            Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<View, Float> ICON_SCALES =
+            Collections.synchronizedMap(new WeakHashMap<>());
+
     static boolean inStatusBarWindow(View view) {
         if (view == null) return false;
+        Integer cached = WINDOW_TYPES.get(view);
+        if (cached != null) {
+            return cached == android.view.WindowManager.LayoutParams.TYPE_STATUS_BAR;
+        }
+        int type = windowTypeOf(view);
+        if (type != 0) WINDOW_TYPES.put(view, type);
+        return type == android.view.WindowManager.LayoutParams.TYPE_STATUS_BAR;
+    }
+
+    /** 每个视图只做一次反射查窗口类型：onMeasure 是高频路径，不能再每帧走属性查找。 */
+    private static int windowTypeOf(View view) {
         try {
             View root = view.getRootView();
-            if (root == view) return false;
+            if (root == view) return 0;
             // ViewRootImpl 上挂的窗口属性就是这次 setView 的真实参数，比 DecorView 的 LayoutParams 可靠。
             android.view.ViewParent parent = root.getParent();
             if (parent != null) {
                 try {
                     Object attrs = XposedHelpers.getObjectField(parent, "mWindowAttributes");
-                    if (attrs instanceof android.view.WindowManager.LayoutParams w) {
-                        return w.type == android.view.WindowManager.LayoutParams.TYPE_STATUS_BAR;
-                    }
+                    if (attrs instanceof android.view.WindowManager.LayoutParams w) return w.type;
                 } catch (Throwable ignored) { }
             }
             android.view.ViewGroup.LayoutParams params = root.getLayoutParams();
-            if (params instanceof android.view.WindowManager.LayoutParams wlp) {
-                return wlp.type == android.view.WindowManager.LayoutParams.TYPE_STATUS_BAR;
-            }
+            if (params instanceof android.view.WindowManager.LayoutParams wlp) return wlp.type;
         } catch (Throwable ignored) { }
-        return false;
+        return 0;
+    }
+
+    /** 布局阶段记录当前比例，绘制阶段只读这个缓存，避免每帧反射。 */
+    static void rememberIconScale(View view) {
+        try { ICON_SCALES.put(view, iconScaleFor(view)); } catch (Throwable ignored) { }
+    }
+
+    /** 绘制路径专用：只读缓存，不做任何反射或设置查询。 */
+    static float cachedIconScaleFor(View view) {
+        Float cached = ICON_SCALES.get(view);
+        return cached == null ? 1f : cached;
     }
 
     /** 诊断用：把一个图标视图所属窗口的关键信息摊平成一个字符串。 */
@@ -318,12 +340,6 @@ public final class StatusBarNotificationIcons {
                     if (p.thisObject instanceof View view) apply(view);
                 }
             });
-            // 兜底：系统在别处覆盖 drawable 时，绘制前一帧纠正回来。
-            XposedHelpers.findAndHookMethod(icon, "onDraw", Canvas.class, new XC_MethodHook() {
-                @Override protected void beforeHookedMethod(MethodHookParam p) {
-                    if (p.thisObject instanceof View view) ensure(view);
-                }
-            });
             diag("HOOK OK StatusBarIconView#updateDrawable/set/onDraw");
         } catch (Throwable t) { diag("HOOK FAIL StatusBarIconView#updateDrawable: " + t); }
     }
@@ -473,20 +489,6 @@ public final class StatusBarNotificationIcons {
                         + (parent == null ? "null" : parent.getClass().getSimpleName()));
             }
         } catch (Throwable t) { log("theme notification icon apply failed: " + t); }
-    }
-
-    /**
-     * 每帧兜底：只在 drawable 被系统换掉时才重新设置，命中时几乎没有开销。
-     * 新通知的 setIcon/updateDrawable 一旦都被系统侧内联掉，这里是最后一道保险。
-     */
-    /**
-     * 每帧兜底：只在 drawable 被系统换掉时才重新设置，命中时几乎没有开销。
-     * 新通知的 setIcon/updateDrawable 一旦都被系统侧内联掉，这里是最后一道保险。
-     */
-    private static void ensure(View view) {
-        if (!active) return;
-        if (!shouldTheme(view)) return;
-        apply(view);
     }
 
     private static void restore(View view) {
