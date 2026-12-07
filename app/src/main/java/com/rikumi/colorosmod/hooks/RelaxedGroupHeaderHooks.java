@@ -450,9 +450,14 @@ final class RelaxedGroupHeaderHooks {
         if (name == null) return 0;
         int height = name.getLineHeight() + Math.round(4 * name.getResources().getDisplayMetrics().density);
         if (NotificationLayoutCompat.userLocked(group)) {
-            Object row = XposedHelpers.callMethod(group, "getContainingNotification");
-            Object extension = XposedHelpers.getObjectField(row, "mRowEx");
-            float progress = ((Number) XposedHelpers.callMethod(extension, "getGroupExpansionProgress")).floatValue();
+            float progress = -1f;
+            try {
+                Object row = XposedHelpers.callMethod(group, "getContainingNotification");
+                Object extension = XposedHelpers.getObjectField(row, "mRowEx");
+                progress = ((Number) XposedHelpers.callMethod(extension, "getGroupExpansionProgress")).floatValue();
+            } catch (Throwable ignored) { progress = -1f; }
+            // 方法不存在时按展开状态兜底，不能再让异常冒出去影响布局。
+            if (progress < 0f) return XposedHelpers.getBooleanField(group, "mChildrenExpanded") ? 0 : height;
             return Math.round(height * (1f - Math.max(0f, Math.min(1f, progress))));
         }
         return XposedHelpers.getBooleanField(group, "mChildrenExpanded") ? 0 : height;

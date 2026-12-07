@@ -47,11 +47,21 @@ final class LegacyGroupAppearanceHooks {
     }
 
     static float progress(Object container) {
-        Object row = XposedHelpers.callMethod(container, "getContainingNotification");
-        if (row == null) return XposedHelpers.getBooleanField(container, "mChildrenExpanded") ? 1f : 0f;
-        Object extension = XposedHelpers.getObjectField(row, "mRowEx");
-        if (extension == null) return XposedHelpers.getBooleanField(container, "mChildrenExpanded") ? 1f : 0f;
-        return Math.max(0f, Math.min(1f, ((Number) XposedHelpers.callMethod(extension, "getGroupExpansionProgress")).floatValue()));
+        try {
+            Object row = XposedHelpers.callMethod(container, "getContainingNotification");
+            if (row != null) {
+                Object extension = XposedHelpers.getObjectField(row, "mRowEx");
+                if (extension != null) {
+                    // ColorOS 16 的 OplusExpandableNotificationRowExImpl 没有 getGroupExpansionProgress()，
+                    // 取不到就按展开状态兜底；这里一旦抛异常会把 apply() 整个打断，导致分组头部高度不更新、布局错位。
+                    try {
+                        return Math.max(0f, Math.min(1f,
+                                ((Number) XposedHelpers.callMethod(extension, "getGroupExpansionProgress")).floatValue()));
+                    } catch (Throwable ignored) { }
+                }
+            }
+        } catch (Throwable ignored) { }
+        return XposedHelpers.getBooleanField(container, "mChildrenExpanded") ? 1f : 0f;
     }
 
     static void apply(Object container, float fraction) {

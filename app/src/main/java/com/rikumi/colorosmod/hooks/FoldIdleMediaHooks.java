@@ -71,18 +71,23 @@ public final class FoldIdleMediaHooks {
             Class<?> recyclerView = XposedHelpers.findClass("androidx.recyclerview.widget.RecyclerView", pkg.classLoader);
             XposedHelpers.findAndHookMethod(layout, "onAttachedToWindow", recyclerView, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
-                    if (!p.hasThrowable()) { register(p.thisObject); refresh(); }
+                    if (p.hasThrowable() || !eitherEnabled()) return;
+                    register(p.thisObject);
+                    refresh();
                 }
             });
             XposedHelpers.findAndHookMethod(layout, "fillItems", recycler, boolean.class, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
-                    if (!p.hasThrowable()) { register(p.thisObject); refresh(); }
+                    if (p.hasThrowable() || !eitherEnabled()) return;
+                    register(p.thisObject);
+                    refresh();
                 }
             });
             XposedHelpers.findAndHookMethod(layout, "onMeasure", recycler, state, int.class, int.class, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
-                    if (p.hasThrowable()) return;
-                    ViewGroup root = (ViewGroup) XposedHelpers.callMethod(p.thisObject, "getRecyclerView");
+                    if (p.hasThrowable() || !qsFillEnabled()) return;
+                    ViewGroup root = recyclerViewOf(p.thisObject);
+                    if (root == null) return;
                     Host host = hosts.get(root);
                     if (host == null || host.displayedRows < 0 || !is(root, "personal_tiles_container")) return;
                     Object config = host.config();
@@ -98,7 +103,9 @@ public final class FoldIdleMediaHooks {
             Class<?> span = XposedHelpers.findClass("com.oplusos.systemui.common.model.SpanSize", pkg.classLoader);
             XposedHelpers.findAndHookMethod(layout, "getItemRect", locClass, span, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
-                    ViewGroup root = (ViewGroup) XposedHelpers.callMethod(p.thisObject, "getRecyclerView");
+                    if (!qsFillEnabled()) return;
+                    ViewGroup root = recyclerViewOf(p.thisObject);
+                    if (root == null) return;
                     Host host = hosts.get(root);
                     if (host == null || host.displayedLocs == null || !(p.getResult() instanceof Rect rect)) return;
                     // 两个磁贴可共享原生格坐标，按坐标对象身份分别取得左右半格。
@@ -263,9 +270,29 @@ public final class FoldIdleMediaHooks {
         }
     }
     private static void register(Object manager) {
-        ViewGroup root = (ViewGroup) XposedHelpers.callMethod(manager, "getRecyclerView");
-        register(manager, root);
+        ViewGroup root = recyclerViewOf(manager);
+        if (root != null) register(manager, root);
     }
+
+    /**
+     * RecyclerView 的引用挂在父类 LayoutManager 的 mRecyclerView 字段上。
+     * ColorOS 16 的 StaggeredPagerLayoutManager 没有 getRecyclerView() 方法，
+     * 之前在这里 callMethod 会每次布局都抛 NoSuchMethodError，是控制中心掉帧的主因。
+     */
+    private static ViewGroup recyclerViewOf(Object manager) {
+        if (manager == null) return null;
+        try {
+            Object root = XposedHelpers.getObjectField(manager, "mRecyclerView");
+            if (root instanceof ViewGroup group) return group;
+        } catch (Throwable ignored) { }
+        return null;
+    }
+
+    private static boolean foldIdleEnabled() { return readBoolCached(KEY_FOLD_IDLE_MEDIA, false); }
+
+    private static boolean qsFillEnabled() { return readBoolCached(KEY_QS_FILL_EMPTY, false); }
+
+    private static boolean eitherEnabled() { return foldIdleEnabled() || qsFillEnabled(); }
     private static void register(Object manager, ViewGroup root) {
         if (root == null || !(is(root, "personal_tiles_container") || is(root, "other_tiles_container"))) return;
         Object adapter = XposedHelpers.callMethod(root, "getAdapter");
